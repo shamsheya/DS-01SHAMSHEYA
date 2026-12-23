@@ -428,6 +428,15 @@ def generate_feature_insights(shap_vals, feature_names):
 
 
 # SHAP SUPPORT FUNCTION
+@st.cache_data(show_spinner="Computing SHAP values...", max_entries=8)
+def _cached_shap_values(_explainer, X_scaled: np.ndarray):
+    """
+    KernelExplainer is expensive (~2s per row). Cache results by input array so the
+    same rows are never explained twice (e.g. batch summary + churn comparison, reruns).
+    With 11 features SHAP enumerates all coalitions, so results are deterministic.
+    """
+    return _explainer.shap_values(X_scaled, silent=True)
+
 def _select_positive_class_shap(shap_vals):
     """
     SHAP returns different formats depending on explainer type.
@@ -501,7 +510,7 @@ def plot_single_shap_from_input(input_data: dict, explainer, scaler):
     df_single, X_scaled, _ = prepare_single_input(input_data, scaler)
 
     try:
-        shap_vals_raw = explainer.shap_values(X_scaled)
+        shap_vals_raw = _cached_shap_values(explainer, np.asarray(X_scaled))
     except Exception as e:
         logger.exception("SHAP error — single prediction:")
         st.error(f"Error computing SHAP values: {e}")
@@ -563,7 +572,7 @@ def plot_batch_shap_from_df(df_batch: pd.DataFrame, explainer, scaler):
 
     try:
         X_scaled = scaler.transform(df_batch[NUMERIC_COLS])
-        shap_vals_raw = explainer.shap_values(X_scaled)
+        shap_vals_raw = _cached_shap_values(explainer, np.asarray(X_scaled))
         shap_vals = _select_positive_class_shap(shap_vals_raw)
     except Exception as e:
         logger.exception("Error computing batch SHAP:")
@@ -632,7 +641,7 @@ def plot_churn_vs_nonchurn_shap(df_batch: pd.DataFrame, explainer, scaler):
     X_scaled = scaler.transform(df_temp[NUMERIC_COLS])
 
     try:
-        shap_vals_raw = explainer.shap_values(X_scaled)
+        shap_vals_raw = _cached_shap_values(explainer, np.asarray(X_scaled))
     except Exception as e:
         st.error(f"Error computing SHAP values: {e}")
         return

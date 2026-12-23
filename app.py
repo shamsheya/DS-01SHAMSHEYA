@@ -1,3 +1,4 @@
+import io
 import os
 import logging
 import sqlite3
@@ -55,41 +56,45 @@ except Exception as e:
 # SQLite DB path for persistent prediction history
 DB_PATH = os.path.join(OUTPUTS_DIR, "prediction_history.db")
 
-try:
+@st.cache_resource(show_spinner=False)
+def get_db_connection(db_path: str):
+    """One shared SQLite connection per server process (not re-opened on every rerun)."""
     # check_same_thread=False ⇒ allow usage across Streamlit callbacks
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    cursor = conn.cursor()
-    logger.info("Connected to SQLite database at: %s", DB_PATH)
-
+    db = sqlite3.connect(db_path, check_same_thread=False)
     # Create predictions table if it does not exist
-    cursor.execute(
+    db.execute(
         """
-        CREATE TABLE IF NOT EXISTS predictions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            timestamp TEXT,
-            mode TEXT,
-            customer_id TEXT,
-            gender TEXT,
-            SeniorCitizen TEXT,
-            Partner TEXT,
-            Dependents TEXT,
-            Contract TEXT,
-            InternetService TEXT,
-            PaymentMethod TEXT,
-            PaperlessBilling TEXT,
-            tenure REAL,
-            MonthlyCharges REAL,
-            TotalCharges REAL,
-            is_high_value_customer TEXT,
-            is_new_customer TEXT,
-            churn_label TEXT,
-            churn_probability REAL,
-            sentiment_label TEXT
-        )
-        """
+            CREATE TABLE IF NOT EXISTS predictions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT,
+                mode TEXT,
+                customer_id TEXT,
+                gender TEXT,
+                SeniorCitizen TEXT,
+                Partner TEXT,
+                Dependents TEXT,
+                Contract TEXT,
+                InternetService TEXT,
+                PaymentMethod TEXT,
+                PaperlessBilling TEXT,
+                tenure REAL,
+                MonthlyCharges REAL,
+                TotalCharges REAL,
+                is_high_value_customer TEXT,
+                is_new_customer TEXT,
+                churn_label TEXT,
+                churn_probability REAL,
+                sentiment_label TEXT
+            )
+            """
     )
-    conn.commit()
-    logger.info("Verified/created 'predictions' table in SQLite DB")
+    db.commit()
+    logger.info("Connected to SQLite DB and verified 'predictions' table at: %s", db_path)
+    return db
+
+try:
+    conn = get_db_connection(DB_PATH)
+    cursor = conn.cursor()
 
 except sqlite3.Error as e:
     logger.exception("Database initialization failed at %s", DB_PATH)
@@ -205,9 +210,7 @@ def load_assets():
             bg_scaled_df
         )
 
-        # Precompute SHAP values → improves UI speed
-        shap_values_bg = explainer.shap_values(bg_scaled_df)
-        logger.info("SHAP explainer loaded and SHAP values precomputed")
+        logger.info("SHAP explainer created (global SHAP values computed lazily on the SHAP page)")
 
     except Exception as e:
         logger.warning("SHAP explainability disabled: %s", e)
@@ -215,10 +218,24 @@ def load_assets():
         explainer, bg_scaled_df, shap_values_bg = None, None, None
 
     # Final return
-    return ml_model, dl_model, scaler, tfidf, df_featured, explainer, bg_scaled_df, shap_values_bg
+    return ml_model, dl_model, scaler, tfidf, df_featured, explainer, bg_scaled_df
+
+
+@st.cache_resource(show_spinner="Computing global SHAP values (first time only)...")
+def load_global_shap_values(_explainer, _bg_scaled_df):
+    """Expensive KernelExplainer pass over the background sample — computed once, only when needed."""
+    if _explainer is None or _bg_scaled_df is None:
+        return None
+    try:
+        values = _explainer.shap_values(_bg_scaled_df, silent=True)
+        logger.info("Global SHAP values computed and cached")
+        return values
+    except Exception as e:
+        logger.warning("Global SHAP computation failed: %s", e)
+        return None
 
 # Load all assets
-(ml_model, dl_model, scaler, tfidf, df_featured, explainer, bg_scaled_df, shap_values_bg) = load_assets()
+(ml_model, dl_model, scaler, tfidf, df_featured, explainer, bg_scaled_df) = load_assets()
 logger.info("All assets loaded successfully — ready for prediction & dashboards")
 
     
@@ -482,31 +499,44 @@ elif page == "📊 Business Dashboard":
     custom_dataset = st.file_uploader("📥 Upload CSV file for Business Dashboard", type=["csv"])
 
     if custom_dataset:
+        @st.cache_data(show_spinner="Scoring uploaded dataset...", max_entries=3)
+        def score_dashboard_csv(file_bytes: bytes):
+            """Read + score the uploaded CSV once per file (cached across reruns)."""
+            df_up = pd.read_csv(io.BytesIO(file_bytes))
+            try:
+                # Try to enrich dataset with Churn Probability & Label
+                df_temp = df_up.copy()
+
+                # Ensure numeric columns exist before processing
+                for col in ["tenure", "MonthlyCharges", "TotalCharges"]:
+                    df_temp[col] = pd.to_numeric(df_temp[col], errors="coerce").fillna(0)
+
+                # Derive engineered features (VADER, lengths, flags) if the file lacks them
+                if not set(NUMERIC_COLS).issubset(df_temp.columns):
+                    df_temp = prepare_batch_df_for_model(df_temp)
+
+                # Generate churn predictions automatically if model is available
+                df_temp[NUMERIC_COLS] = df_temp[NUMERIC_COLS].astype(float)
+                X_scaled_temp = scaler.transform(df_temp[NUMERIC_COLS])
+                churn_probs_temp = ml_model.predict_proba(X_scaled_temp)[:, 1]
+
+                df_up["Churn_Probability"] = np.round(churn_probs_temp, 3)
+                df_up["Churn_Label"] = np.where(churn_probs_temp >= 0.5, "Yes – Likely to Churn", "No – Safe Customer")
+                return df_up, None
+            except Exception as e:
+                return df_up, str(e)
+
         try:
-            df_featured = pd.read_csv(custom_dataset)
+            df_featured, score_error = score_dashboard_csv(custom_dataset.getvalue())
+            df_featured = df_featured.copy()  # page code adds columns; keep cached copy clean
             st.success("✔ Dataset loaded successfully! Business Dashboard updated.")
             logger.info(f"Dataset uploaded: {custom_dataset.name}")
-
-            # Try to enrich dataset with Churn Probability & Label
-            df_temp = df_featured.copy()
-
-            # Ensure numeric columns exist before processing
-            for col in ["tenure", "MonthlyCharges", "TotalCharges"]:
-                df_temp[col] = pd.to_numeric(df_temp[col], errors="coerce").fillna(0)
-
-            # Derive engineered features (VADER, lengths, flags) if the file lacks them
-            if not set(NUMERIC_COLS).issubset(df_temp.columns):
-                df_temp = prepare_batch_df_for_model(df_temp)
-
-            # Generate churn predictions automatically if model is available
-            df_temp[NUMERIC_COLS] = df_temp[NUMERIC_COLS].astype(float)
-            X_scaled_temp = scaler.transform(df_temp[NUMERIC_COLS])
-            churn_probs_temp = ml_model.predict_proba(X_scaled_temp)[:, 1]
-
-            df_featured["Churn_Probability"] = np.round(churn_probs_temp, 3)
-            df_featured["Churn_Label"] = np.where(churn_probs_temp >= 0.5, "Yes – Likely to Churn", "No – Safe Customer")
-            st.dataframe(df_featured.head())
-            logger.info("Churn probabilities added successfully.")
+            if score_error is None:
+                st.dataframe(df_featured.head())
+                logger.info("Churn probabilities added successfully.")
+            else:
+                st.warning("⚠ Dataset loaded, but predictions could not be generated.")
+                logger.error(f"Error generating churn prediction on dashboard dataset: {score_error}")
 
         except Exception as e:
             st.warning("⚠ Dataset loaded, but predictions could not be generated.")
@@ -835,6 +865,7 @@ elif page == "🧠 Explainability (SHAP)":
         st.stop()
 
     st.header("🧠 Model Explainability – SHAP Insights")
+    shap_values_bg = load_global_shap_values(explainer, bg_scaled_df)
     logger.info("Navigated to SHAP Explainability Page")
 
     # TABS – LOCAL / BATCH / GLOBAL LEVEL EXPLAINABILITY
