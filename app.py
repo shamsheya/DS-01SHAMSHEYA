@@ -1538,6 +1538,7 @@ elif page == "ℹ Help & Info":
     st.write("📧 **Email:** ayesha24banu@gmail.com")
     st.write("🔗 **LinkedIn:**  https://www.linkedin.com/in/ayesha_banu_cs")
     st.write("⭐ **GitHub:** https://github.com/Ayesha24banu/telecom_churn_multimodal_ai")
+    st.write("🌐 **Live App:** https://telecom-churn-siyaa.streamlit.app/")
 
     st.sidebar.info("📌 Internship Project – InfozIT Solutions Pvt. Ltd. (2025)")
     logger.info("Displayed developer profile section")
