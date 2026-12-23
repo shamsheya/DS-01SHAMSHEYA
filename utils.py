@@ -52,6 +52,46 @@ def _vader_scores(text: str):
     scores = analyzer.polarity_scores(_safe_text(text))
     return scores["pos"], scores["neg"], scores["neu"], scores["compound"]
 
+SENTIMENT_MAP = {0: 'Neutral', 1: 'Positive', 2: 'Negative'}
+
+def _vader_label(text: str) -> str:
+    """Fallback sentiment label (used only when the DL model is unavailable)."""
+    comp = _vader_scores(text)[3]
+    if comp >= 0.05:
+        return "Positive"
+    if comp <= -0.05:
+        return "Negative"
+    return "Neutral"
+
+def predict_sentiments(texts, dl_model, tfidf, empty_label="No Feedback"):
+    """
+    Predict sentiment labels for a list of texts in ONE model call.
+    Uses the DL model (TF-IDF → (batch, timesteps, 1)); falls back to VADER if dl_model is None.
+    """
+    texts = ["" if t is None else str(t) for t in texts]
+    labels = [empty_label] * len(texts)
+    idx = [i for i, t in enumerate(texts) if t.strip()]
+    if not idx:
+        return labels
+
+    if dl_model is None:
+        for i in idx:
+            labels[i] = _vader_label(texts[i])
+        return labels
+
+    X_tf = tfidf.transform([texts[i] for i in idx])
+    arr = X_tf.toarray().reshape(-1, X_tf.shape[1], 1)
+    probs = dl_model.predict(arr, verbose=0)
+    for i, p in zip(idx, np.argmax(probs, axis=1)):
+        labels[i] = SENTIMENT_MAP[int(p)]
+    return labels
+
+def _flag_to_int(series: pd.Series, true_text: str) -> pd.Series:
+    """Accept either text flags ('High Value'/'Regular', 'New'/'Existing') or numeric 0/1."""
+    num = pd.to_numeric(series, errors="coerce")
+    txt = series.astype(str).str.strip().str.lower().eq(true_text.lower()).astype(float)
+    return num.where(num.notna(), txt).fillna(0)
+
 def prepare_single_input(data: dict, scaler):
     """
     Prepare user single input (adds VADER-derived features) and scale numeric columns.
@@ -119,18 +159,10 @@ def run_single_prediction(data: dict, ml_model, dl_model, tfidf, scaler):
         result = {"churn_label": churn_label, "churn_probability": round(churn_prob, 3)}
 
         # DL Sentiment Prediction (if feedback exists)
-        if feedback.strip():
-            X_tf = tfidf.transform([feedback])
-            # Match training shape: (batch, timesteps, 1)
-            arr = X_tf.toarray().reshape(-1, X_tf.shape[1], 1)
-
-            probs = dl_model.predict(arr)
-            pred_idx = int(np.argmax(probs, axis=1)[0])
-            sentiment_map ={0:'Neutral', 1:'Positive',2:'Negative'}
-
-            result["sentiment_label"] = sentiment_map[pred_idx]
-        else:
-            result["sentiment_label"] = "No Feedback Provided"
+        # Match training shape: (batch, timesteps, 1) — handled in predict_sentiments
+        result["sentiment_label"] = predict_sentiments(
+            [feedback], dl_model, tfidf, empty_label="No Feedback Provided"
+        )[0]
 
         logger.info("Single prediction completed successfully: %s", result)
         return result, df, X_scaled
@@ -176,8 +208,8 @@ def prepare_batch_df_for_model(df: pd.DataFrame) -> pd.DataFrame:
         df["sentiment_compound"] = comp_list
 
         # Flags → convert bool/nan to 0/1
-        df["is_high_value_customer"] = df["is_high_value_customer"].map({"High Value": 1, "Regular": 0}).fillna(0)
-        df["is_new_customer"] = df["is_new_customer"].map({"New": 1, "Existing": 0}).fillna(0)
+        for col, true_text in [("is_high_value_customer", "High Value"), ("is_new_customer", "New")]:
+            df[col] = _flag_to_int(df[col], true_text) if col in df.columns else 0
 
         # Ensure numeric types
         for col in ["tenure", "MonthlyCharges", "TotalCharges",
@@ -228,18 +260,8 @@ def run_batch_predictions(df_input: pd.DataFrame, scaler, ml_model, dl_model, tf
         df_prepared["Churn_Label"] = np.where(churn_probs >= 0.5, "Yes – Likely to Churn", "No – Safe Customer")
 
         # DL sentiment for all rows (if feedback present)
-        sentiments = []
         if "CustomerFeedback" in df_prepared.columns:
-            for text in df_prepared["CustomerFeedback"].fillna(""):
-                if text.strip():
-                    X_tf = tfidf.transform([text])
-                    arr = X_tf.toarray().reshape(-1, X_tf.shape[1], 1)
-                    probs = dl_model.predict(arr)
-                    sentiment_map = {0:'Neutral', 1:'Positive',2:'Negative'}
-
-                    sentiments.append(sentiment_map[int(np.argmax(probs))])
-                else:
-                    sentiments.append("No Feedback")
+            sentiments = predict_sentiments(df_prepared["CustomerFeedback"].fillna("").tolist(), dl_model, tfidf)
         else:
             sentiments = ["No Feedback"] * len(df_prepared)
 
@@ -348,9 +370,9 @@ def add_batch_history(df_scored: pd.DataFrame, cursor, conn, filename: str = "up
                 hv_text, nc_text, row.get("Churn_Label"), row.get("Churn_Probability"),
                 row.get("Sentiment_Label", "No Feedback")
             ))
-            conn.commit()
+        conn.commit()
 
-            logger.info("Batch history saved to DB successfully")
+        logger.info("Batch history saved to DB successfully")
 
     except Exception as e:
         logger.exception("Error saving batch history:")

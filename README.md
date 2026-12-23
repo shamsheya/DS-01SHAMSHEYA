@@ -436,17 +436,15 @@ The application features a **clean, interactive, and industry-ready Streamlit UI
 
 1.  **Clone Repository**
     ```bash
-    git clone https://github.com/Ayesha24banu/telecom_churn_multimodal_ai.git
-    cd telecom_churn_multimodal_ai
+    git clone https://github.com/shamsheya/DS-01SHAMSHEYA.git
+    cd DS-01SHAMSHEYA
     ```
 
-2.  **Create & Activate Virtual Environment**
+2.  **Create & Activate Virtual Environment** (Python **3.11** recommended — TensorFlow 2.15 supports 3.9–3.11)
     ```bash
-    conda create -n churn-env python=3.10
-    conda activate churn-env
-    # OR using venv:
-    # python -m venv churn-env
-    # source churn-env/bin/activate
+    python -m venv churn-env
+    # Windows: churn-env\Scripts\activate
+    # macOS/Linux: source churn-env/bin/activate
     ```
 
 3.  **Install Dependencies**
@@ -454,10 +452,24 @@ The application features a **clean, interactive, and industry-ready Streamlit UI
     pip install -r requirements.txt
     ```
 
-4.  **Run Streamlit App**
+4.  **Run Streamlit App** (from the project root)
     ```bash
-    streamlit run src/app.py
+    streamlit run app.py
     ```
+
+> ℹ If TensorFlow cannot be installed/loaded, the app still runs: churn prediction (XGBoost) and SHAP work normally and sentiment falls back to VADER.
+
+### ☁ Streamlit Community Cloud Deployment
+
+1. Go to [share.streamlit.io](https://share.streamlit.io) → **Create app** → select this repository, branch `main`, main file **`app.py`**.
+2. Open **Advanced settings** and set **Python version = 3.11** (required for `tensorflow-cpu==2.15.1`).
+3. Click **Deploy**. No secrets are required.
+
+Notes:
+- All model files (`models/`), the featured dataset and CSV templates are loaded with paths relative to the project root (`config.py`), so no path changes are needed.
+- Prediction history is stored in SQLite (`outputs/prediction_history.db`); on Streamlit Cloud this storage is ephemeral and resets when the app restarts.
+- First start takes ~1–2 min (TensorFlow import + SHAP background computation); later reruns are cached.
+- UI theme and upload limits are set in `.streamlit/config.toml`.
 
 ---
 

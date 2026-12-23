@@ -6,13 +6,21 @@ import numpy as np
 import pandas as pd
 import joblib
 import shap
-import tensorflow as tf
+import matplotlib
+matplotlib.use("Agg")  # headless backend (required on Streamlit Cloud / servers)
 import matplotlib.pyplot as plt
 import streamlit as st
 
-from config import MODELS_DIR, DATA_FEATURED, OUTPUTS_DIR, APP_LOG_PATH, LOGS_DIR
+# STREAMLIT PAGE CONFIG — must be the first Streamlit command
+st.set_page_config(
+    page_title="Telco AI – Churn & Sentiment",
+    page_icon="📡",
+    layout="wide",
+)
 
-from utils import (run_single_prediction, run_batch_predictions, generate_business_report, plot_global_shap, add_single_history, add_batch_history,
+from config import MODELS_DIR, DATA_FEATURED, OUTPUTS_DIR, APP_LOG_PATH, LOGS_DIR, TEMPLATES_DIR
+
+from utils import (run_single_prediction, prepare_batch_df_for_model, run_batch_predictions, generate_business_report, plot_global_shap, add_single_history, add_batch_history,
     backup_history_csv, generate_feature_insights, _select_positive_class_shap, plot_single_shap_from_input, plot_batch_shap_from_df, plot_churn_vs_nonchurn_shap,
 )
 
@@ -89,13 +97,24 @@ except sqlite3.Error as e:
     st.stop()
 
 
-# STREAMLIT PAGE CONFIG
-st.set_page_config(
-    page_title="Telco AI – Churn & Sentiment",
-    page_icon="📡",
-    layout="wide",
-)
 logger.info("Streamlit page configured (wide layout, title, icon set)")
+
+# LIGHT UI STYLING (cards for metrics, tidy headers)
+st.markdown(
+    """
+    <style>
+    div[data-testid="stMetric"] {
+        background: rgba(49, 51, 63, 0.04);
+        border: 1px solid rgba(49, 51, 63, 0.12);
+        border-radius: 10px;
+        padding: 12px 16px;
+    }
+    div[data-testid="stMetricValue"] { font-size: 1.4rem; }
+    .block-container { padding-top: 2rem; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 #  CONSTANTS – FEATURE COLUMNS (ML INPUTS): These are the exact numeric features expected by the ML churn model.
 NUMERIC_COLS = [
@@ -146,7 +165,6 @@ def load_assets():
 
         # Load Models & Preprocessors
         ml_model = joblib.load(os.path.join(MODELS_DIR, "best_ml_model.pkl"))
-        dl_model = tf.keras.models.load_model(os.path.join(MODELS_DIR, "best_dl_model.h5"))
         scaler = joblib.load(os.path.join(MODELS_DIR, "scaler.pkl"))
         tfidf = joblib.load(os.path.join(MODELS_DIR, "tfidf_vectorizer.pkl"))
 
@@ -154,8 +172,19 @@ def load_assets():
 
     except Exception as e:
         logger.exception("Error loading models:")
-        st.error("Critical Error: ML/DL model files missing or corrupted. Please verify model directory.")
+        st.error("Critical Error: ML model / preprocessor files missing or corrupted. Please verify model directory.")
         st.stop()
+
+    # DL sentiment model (TensorFlow is heavy — if it cannot load, the app
+    # keeps working and falls back to VADER sentiment for the feedback text)
+    dl_model = None
+    try:
+        import tensorflow as tf
+        dl_model = tf.keras.models.load_model(os.path.join(MODELS_DIR, "best_dl_model.h5"), compile=False)
+        logger.info("DL sentiment model loaded successfully")
+    except Exception as e:
+        logger.exception("DL model could not be loaded — using VADER fallback for sentiment:")
+        st.warning("⚠ Deep-learning sentiment model unavailable — using VADER sentiment as fallback.")
 
     # Load Featured Dataset
     try:
@@ -401,8 +430,7 @@ elif page == "📂 Batch Prediction":
 
     # SAMPLE CSV FORMAT DOWNLOAD
     st.markdown("📄 **Download Sample CSV Format Before Uploading:**")
-    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-    template_path = os.path.join(BASE_DIR, "data", "templates", "telco_sample_template_batch.csv")
+    template_path = os.path.join(TEMPLATES_DIR, "telco_sample_template_batch.csv")
     
     if os.path.exists(template_path):
         with open(template_path, "rb") as f:
@@ -483,6 +511,10 @@ elif page == "📊 Business Dashboard":
             for col in ["tenure", "MonthlyCharges", "TotalCharges"]:
                 df_temp[col] = pd.to_numeric(df_temp[col], errors="coerce").fillna(0)
 
+            # Derive engineered features (VADER, lengths, flags) if the file lacks them
+            if not set(NUMERIC_COLS).issubset(df_temp.columns):
+                df_temp = prepare_batch_df_for_model(df_temp)
+
             # Generate churn predictions automatically if model is available
             df_temp[NUMERIC_COLS] = df_temp[NUMERIC_COLS].astype(float)
             X_scaled_temp = scaler.transform(df_temp[NUMERIC_COLS])
@@ -503,7 +535,7 @@ elif page == "📊 Business Dashboard":
         logger.info("Waiting for dataset upload for Business Dashboard.")
 
         # Download sample data (Business Dashboard Sample CSV)
-        sample_csv = os.path.join("data", "templates", "telco_sample_template_business_dashboard.csv")
+        sample_csv = os.path.join(TEMPLATES_DIR, "telco_sample_template_business_dashboard.csv")
         if os.path.exists(sample_csv):
             with open(sample_csv, "rb") as f:
                 st.download_button(
@@ -590,6 +622,7 @@ elif page == "📊 Business Dashboard":
             ax.set_title("Monthly Charges by Churn Outcome")
             plt.suptitle("")
             st.pyplot(fig)
+            plt.close(fig)
         else:
             st.info("MonthlyCharges or Churn column not found.")
 
@@ -612,6 +645,7 @@ elif page == "📊 Business Dashboard":
             ax.set_xlabel("Tenure Band (months)")
             ax.set_title("Churn Rate by Tenure Band (%)")
             st.pyplot(fig)
+            plt.close(fig)
         else:
             st.info("tenure or Churn column not found in dataset.") 
    
@@ -766,6 +800,7 @@ elif page == "📊 Business Dashboard":
     st.markdown("---")
     st.subheader("📌 Business Summary & Report Generator")
 
+    summary_df = None
     if {"Churn", "MonthlyCharges"}.issubset(df_featured.columns):
         total_customers = len(df_featured)
         high_risk = (df_featured["Churn"] == 1).sum()
@@ -796,7 +831,7 @@ elif page == "📊 Business Dashboard":
         st.warning("Data is missing some required columns for summary insights.")
 
     # PDF Download Button 
-    if st.button("📥 Download Business Insights Report"):
+    if st.button("📥 Download Business Insights Report", disabled=summary_df is None):
             try:
                 file_path = generate_business_report(summary_df, company_name="TelcoWave Solutions Pvt Ltd")
                 st.success(f"Report saved! Click below to download.")
@@ -1322,17 +1357,19 @@ elif page == "📁 insights & history center":
             filter_churn = st.selectbox("Filter by Churn", ["All","Yes – Likely to Churn","No – Safe Customer"])
 
             query = "SELECT * FROM predictions"
-            conditions = []
+            conditions, params = [], []
 
             if filter_sent != "All":
-                conditions.append(f"sentiment_label = '{filter_sent}'")
+                conditions.append("sentiment_label = ?")
+                params.append(filter_sent)
             if filter_churn != "All":
-                conditions.append(f"churn_label = '{filter_churn}'")
+                conditions.append("churn_label = ?")
+                params.append(filter_churn)
             if conditions:
                 query += " WHERE " + " AND ".join(conditions)
 
             try:
-                df_filtered = pd.read_sql(query, conn)
+                df_filtered = pd.read_sql(query, conn, params=params)
                 st.dataframe(df_filtered, width="stretch")
 
                 # Download filtered

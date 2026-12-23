@@ -7,7 +7,8 @@ PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 # Data paths
 DATA_RAW = os.path.join(PROJECT_ROOT, "data/raw")
 DATA_PROCESSED = os.path.join(PROJECT_ROOT, "data/processed")
-DATA_FEATURED = os.path.join(PROJECT_ROOT, "data/featured")  
+DATA_FEATURED = os.path.join(PROJECT_ROOT, "data/featured")
+TEMPLATES_DIR = os.path.join(PROJECT_ROOT, "data/templates")
 
 # Models / Encoders / Scalers
 MODELS_DIR = os.path.join(PROJECT_ROOT, "models")
