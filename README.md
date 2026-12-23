@@ -469,7 +469,7 @@ Notes:
 - All model files (`models/`), the featured dataset and CSV templates are loaded with paths relative to the project root (`config.py`), so no path changes are needed.
 - Prediction history is stored in SQLite (`outputs/prediction_history.db`); on Streamlit Cloud this storage is ephemeral and resets when the app restarts.
 - First start takes ~1–2 min (TensorFlow import + SHAP background computation); later reruns are cached.
-- UI theme and upload limits are set in `.streamlit/config.toml`.
+- Upload limit and server settings are in `.streamlit/config.toml` (default Streamlit theme).
 
 ---
 

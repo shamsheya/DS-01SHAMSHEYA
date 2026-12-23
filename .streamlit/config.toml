@@ -4,9 +4,3 @@ maxUploadSize = 50
 
 [browser]
 gatherUsageStats = false
-
-[theme]
-primaryColor = "#1f6feb"
-backgroundColor = "#ffffff"
-secondaryBackgroundColor = "#f3f6fb"
-textColor = "#1f2328"

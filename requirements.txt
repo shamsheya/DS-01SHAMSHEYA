@@ -27,6 +27,7 @@ tensorflow==2.15.1; sys_platform == "darwin"
 
 # ===== Web App =====
 streamlit==1.50.0
+pyarrow==18.1.0  # last line compatible with numpy 1.26
 
 # ===== Reports =====
 reportlab==4.2.5

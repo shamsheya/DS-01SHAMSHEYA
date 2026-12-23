@@ -99,23 +99,6 @@ except sqlite3.Error as e:
 
 logger.info("Streamlit page configured (wide layout, title, icon set)")
 
-# LIGHT UI STYLING (cards for metrics, tidy headers)
-st.markdown(
-    """
-    <style>
-    div[data-testid="stMetric"] {
-        background: rgba(49, 51, 63, 0.04);
-        border: 1px solid rgba(49, 51, 63, 0.12);
-        border-radius: 10px;
-        padding: 12px 16px;
-    }
-    div[data-testid="stMetricValue"] { font-size: 1.4rem; }
-    .block-container { padding-top: 2rem; }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
-
 #  CONSTANTS – FEATURE COLUMNS (ML INPUTS): These are the exact numeric features expected by the ML churn model.
 NUMERIC_COLS = [
     "tenure", "MonthlyCharges", "TotalCharges", "feedback_length", "word_count",
